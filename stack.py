@@ -31,6 +31,7 @@ telegram_api_key_param = t.add_parameter(
         "TelegramApiKey",
         Description="Telegram API Key",
         Type="String",
+        NoEcho=True,
     )
 )
 
@@ -54,11 +55,6 @@ execution_role = t.add_resource(
                 PolicyDocument={
                     "Version": "2012-10-17",
                     "Statement": [
-                        {
-                            "Effect": "Allow",
-                            "Action": "sdb:*",
-                            "Resource": "*"
-                        },
                         {
                             "Effect": "Allow",
                             "Action": [
