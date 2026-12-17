@@ -1,64 +1,113 @@
-import gzip
+import io
 import logging
 import os
-from base64 import b64decode
-from datetime import datetime
-from io import StringIO
 
 from telegram import Update
 from telegram.ext import (
     Application,
-    CommandHandler,
     ContextTypes,
+    CommandHandler,
+    ConversationHandler,
     MessageHandler,
     filters,
 )
 
+from nure.db import delete_schedule, create_schedule, put_schedule, select
 from nure.schedule import read_outlook_calendar_csv
 
 TELEGRAM_API_KEY = os.environ["TELEGRAM_API_KEY"]
-TIMETABLE_CSV_GZIP = os.environ["TIMETABLE_CSV_GZIP"]
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
 )
-logging.getLogger("httpx").setLevel(logging.WARNING)
 
-with StringIO(gzip.decompress(b64decode(TIMETABLE_CSV_GZIP, validate=True)).decode("utf-8")) as schedule_file:
-    schedule = read_outlook_calendar_csv(schedule_file)
-
-
-def schedule_reply(value: str) -> str:
-    try:
-        date = datetime.strptime(value.strip(), "%d.%m.%Y").strftime("%d.%m.%Y")
-    except ValueError:
-        return "Введіть дійсну дату у форматі ДД.ММ.РРРР, наприклад 17.12.2026."
-
-    events = sorted(
-        (event for event in schedule if event.start_date == date),
-        key=lambda event: event.start_time,
-    )
-    if not events:
-        return f"На {date} у розкладі групи КІУКІ-23-7 занять немає."
-
-    lessons = "\n".join(
-        f"{event.start_time[:5]}–{event.end_time[:5]} — {event.title}"
-        for event in events
-    )
-    return f"Розклад КІУКІ-23-7 на {date}\n\n{lessons}"
+(
+    START,
+    UPLOAD,
+) = range(2)
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.effective_message.reply_text(
-        "Вітаю! Це розклад групи КІУКІ-23-7. "
-        "Надішліть дату у форматі ДД.ММ.РРРР, наприклад 17.12.2026."
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await context.bot.send_message(
+        chat_id=update.effective_chat.id,
+        text="Завантажте файл з розкладом у форматі Outlook 2002/XP (*.CSV).",
     )
 
+    return UPLOAD
 
-async def find_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.effective_message.reply_text(schedule_reply(update.effective_message.text))
+
+async def upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Downloads a file with schedule, parse it, and add to the database."""
+    user_id = str(update.message.from_user.id)
+
+    # Download.
+    await update.message.reply_text("Завантажую події. Зачекайте будь ласка.")
+    f = await context.bot.get_file(update.message.document.file_id)
+    mem = io.BytesIO()
+    await f.download_to_memory(mem)
+    mem.seek(0)
+
+    # Parse.
+    events = read_outlook_calendar_csv(io.TextIOWrapper(mem, encoding="cp1251"))
+
+    if len(events) > 0:
+        # Add to the database.
+        delete_schedule(user_id)
+        create_schedule(user_id)
+        put_schedule(user_id, events)
+
+        # Send a message.
+        await update.message.reply_text(
+            f"Завантажено {len(events)} подій. Напишіть дату у форматі дд.мм.рррр, наприклад: 21.12.2023"
+        )
+
+    else:
+        await update.message.reply_text(f"Події не знайдені.")
+
+    return ConversationHandler.END
+
+
+async def select_request(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = str(update.message.from_user.id)
+    events = select(user_id, update.message.text.strip(" \t\n"))
+
+    if len(events) == 0:
+        await update.message.reply_text(
+            f"Події на дату {update.message.text} не знайдені."
+        )
+
+    else:
+        events_str = "\n".join(
+            [
+                f"{event.start_time} - {event.end_time}: {event.title}"
+                for event in events
+            ]
+        )
+        await update.message.reply_text(
+            f"Знайдено {len(events)} подій на дату {update.message.text}:\n\n{events_str}"
+        )
+
+    return ConversationHandler.END
+
+
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Cancels and ends the conversation."""
+    await update.message.reply_text("До побаченя!")
+
+    return ConversationHandler.END
 
 
 application = Application.builder().token(TELEGRAM_API_KEY).build()
-application.add_handler(CommandHandler("start", start))
-application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, find_schedule))
+
+conv_handler = ConversationHandler(
+    entry_points=[CommandHandler("start", start)],
+    states={
+        UPLOAD: [MessageHandler(filters.Document.ALL, upload)],
+    },
+    fallbacks=[CommandHandler("cancel", cancel)],
+)
+
+application.add_handler(conv_handler)
+application.add_handler(
+    MessageHandler(filters.Regex(r"^\d{2}\.\d{2}\.\d{4}$"), select_request)
+)

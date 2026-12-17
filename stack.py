@@ -31,19 +31,6 @@ telegram_api_key_param = t.add_parameter(
         "TelegramApiKey",
         Description="Telegram API Key",
         Type="String",
-        NoEcho=True,
-    )
-)
-
-timetable_csv = t.add_parameter(
-    Parameter(
-        "TimetableCsvGzip",
-        Description="Group timetable CSV encoded as Base64 gzip",
-        Type="String",
-        NoEcho=True,
-        MinLength=20,
-        MaxLength=3500,
-        AllowedPattern=r"^[A-Za-z0-9+/]+={0,2}$",
     )
 )
 
@@ -67,6 +54,11 @@ execution_role = t.add_resource(
                 PolicyDocument={
                     "Version": "2012-10-17",
                     "Statement": [
+                        {
+                            "Effect": "Allow",
+                            "Action": "sdb:*",
+                            "Resource": "*"
+                        },
                         {
                             "Effect": "Allow",
                             "Action": [
@@ -93,7 +85,6 @@ lambda_fn = t.add_resource(
         Environment=Environment(
             Variables={
                 "TELEGRAM_API_KEY": telegram_api_key_param.ref(),
-                "TIMETABLE_CSV_GZIP": timetable_csv.ref(),
             }
         ),
         Role=GetAtt(execution_role, "Arn"),
